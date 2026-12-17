@@ -1,0 +1,15 @@
+{
+  "serverInfo": {
+    "name": "northline-appointments",
+    "title": "Northline appointments",
+    "version": "1.0.0"
+  },
+  "description": "Remote MCP server for creating an account, logging in, and booking a clinic appointment.",
+  "protocolVersion": "2025-11-25",
+  "supportedProtocolVersions": ["2025-03-26", "2025-06-18", "2025-11-25"],
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "/mcp"
+  },
+  "instructions": "Call signup, then login, then book_appointment with the token from login. Listing users and deleting users are not tools. Discover tools at runtime with tools/list; this card does not list them."
+}

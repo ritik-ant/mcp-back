@@ -1,0 +1,149 @@
+{
+  "protocol": "mcp",
+  "protocolVersion": "2025-11-25",
+  "description": "Tools an MCP client discovers with tools/list and runs with tools/call. Listing users and deleting users are intentionally absent.",
+  "tools": [
+    {
+      "name": "signup",
+      "title": "Sign up",
+      "description": "Create a Northline account. Use this before login. Requires a name, an email, and a password of at least 6 characters. Does not log the user in.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The person's name."
+          },
+          "email": {
+            "type": "string",
+            "description": "Email address. Stored in lowercase."
+          },
+          "password": {
+            "type": "string",
+            "description": "Password, 6 to 72 characters."
+          }
+        },
+        "required": ["name", "email", "password"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "email": { "type": "string" }
+            },
+            "required": ["id", "name", "email"]
+          }
+        },
+        "required": ["user"]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "login",
+      "title": "Log in",
+      "description": "Log in with email and password. Returns a bearer token. Pass that token to book_appointment. This tool cannot list or delete users.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Account email."
+          },
+          "password": {
+            "type": "string",
+            "description": "Account password."
+          }
+        },
+        "required": ["email", "password"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Bearer token for book_appointment and the protected desk."
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "email": { "type": "string" }
+            },
+            "required": ["id", "name", "email"]
+          }
+        },
+        "required": ["token", "user"]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "book_appointment",
+      "title": "Book an appointment",
+      "description": "Book a clinic appointment for the logged-in user. Requires the bearer token returned by login, a patient name, a date (YYYY-MM-DD, today or later), a time (HH:MM), and a reason.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Bearer token returned by login. Omit this only when the MCP request already has an Authorization: Bearer header."
+          },
+          "patientName": {
+            "type": "string",
+            "description": "Name of the person the visit is for."
+          },
+          "date": {
+            "type": "string",
+            "description": "Visit date in YYYY-MM-DD form. Must be today or later."
+          },
+          "time": {
+            "type": "string",
+            "description": "Visit time in HH:MM, 24-hour form."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why they are coming in. 1 to 500 characters."
+          }
+        },
+        "required": ["patientName", "date", "time", "reason"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "appointment": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "patientName": { "type": "string" },
+              "date": { "type": "string" },
+              "time": { "type": "string" },
+              "reason": { "type": "string" }
+            },
+            "required": ["id", "patientName", "date", "time", "reason"]
+          }
+        },
+        "required": ["appointment"]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}
