@@ -1,44 +1,209 @@
 {
   "protocol": "mcp",
   "protocolVersion": "2025-11-25",
-  "description": "Tools an MCP client discovers with tools/list and runs with tools/call. Listing users and deleting users are intentionally absent.",
+  "description": "MCP tools for Northline Market. requiredScope is enforced by the server on every call.",
   "tools": [
     {
-      "name": "signup",
-      "title": "Sign up",
-      "description": "Create a Northline account. Use this before login. Requires a name, an email, and a password of at least 6 characters. Does not log the user in.",
+      "name": "get_access",
+      "title": "Check access",
+      "requiredScope": null,
+      "description": "Show the signed-in account, the scopes this token holds, and the store currency and payment mode.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "access": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "access"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_products",
+      "title": "Search products",
+      "requiredScope": "products:read",
+      "description": "Search the product catalog by keyword, category, and price. Every keyword must match, so use one or two short keywords. Omit query to browse. Requires scope products:read.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Keywords, for example \"wireless headphones\"."
+          },
+          "category": {
+            "type": "string",
+            "description": "Exact category name."
+          },
+          "minPrice": {
+            "type": "number",
+            "description": "Lowest price."
+          },
+          "maxPrice": {
+            "type": "number",
+            "description": "Highest price."
+          },
+          "inStock": {
+            "type": "boolean",
+            "description": "Only products in stock."
+          },
+          "mine": {
+            "type": "boolean",
+            "description": "Only products listed by the signed-in user."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "relevance",
+              "newest",
+              "price_asc",
+              "price_desc"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Results per page. Default 20.",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Results to skip.",
+            "minimum": 0,
+            "maximum": 100000
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "products": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "products"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_product",
+      "title": "Get product",
+      "requiredScope": "products:read",
+      "description": "Get full details for one product. Requires scope products:read.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string",
+            "description": "Product id from search_products."
+          }
+        },
+        "required": [
+          "productId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "product": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "product"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "add_product",
+      "title": "Add product",
+      "requiredScope": "products:write",
+      "description": "List a new product for sale under the signed-in account. Requires scope products:write.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "description": "The person's name."
+            "description": "Product name, 2 to 120 characters."
           },
-          "email": {
+          "description": {
             "type": "string",
-            "description": "Email address. Stored in lowercase."
+            "description": "What the product is."
           },
-          "password": {
+          "category": {
             "type": "string",
-            "description": "Password, 6 to 72 characters."
+            "description": "Category such as Electronics."
+          },
+          "price": {
+            "type": "number",
+            "description": "Price in major units of the store currency, for example 499.50."
+          },
+          "stock": {
+            "type": "integer",
+            "description": "Units available.",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Search keywords."
+          },
+          "imageUrl": {
+            "type": "string",
+            "description": "Optional https image URL."
           }
         },
-        "required": ["name", "email", "password"]
+        "required": [
+          "name",
+          "price"
+        ],
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "user": {
-            "type": "object",
-            "properties": {
-              "id": { "type": "string" },
-              "name": { "type": "string" },
-              "email": { "type": "string" }
-            },
-            "required": ["id", "name", "email"]
+          "product": {
+            "type": "object"
           }
         },
-        "required": ["user"]
+        "required": [
+          "product"
+        ]
       },
       "annotations": {
         "readOnlyHint": false,
@@ -48,100 +213,181 @@
       }
     },
     {
-      "name": "login",
-      "title": "Log in",
-      "description": "Log in with email and password. Returns a bearer token. Pass that token to book_appointment. This tool cannot list or delete users.",
+      "name": "update_product",
+      "title": "Update product",
+      "requiredScope": "products:write",
+      "description": "Change fields of a product the signed-in user listed. Requires scope products:write.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "email": {
+          "productId": {
             "type": "string",
-            "description": "Account email."
+            "description": "Product id."
           },
-          "password": {
+          "name": {
             "type": "string",
-            "description": "Account password."
+            "description": "Product name, 2 to 120 characters."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the product is."
+          },
+          "category": {
+            "type": "string",
+            "description": "Category such as Electronics."
+          },
+          "price": {
+            "type": "number",
+            "description": "Price in major units of the store currency, for example 499.50."
+          },
+          "stock": {
+            "type": "integer",
+            "description": "Units available.",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Search keywords."
+          },
+          "imageUrl": {
+            "type": "string",
+            "description": "Optional https image URL."
           }
         },
-        "required": ["email", "password"]
+        "required": [
+          "productId"
+        ],
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "token": {
-            "type": "string",
-            "description": "Bearer token for book_appointment and the protected desk."
-          },
-          "user": {
-            "type": "object",
-            "properties": {
-              "id": { "type": "string" },
-              "name": { "type": "string" },
-              "email": { "type": "string" }
-            },
-            "required": ["id", "name", "email"]
+          "product": {
+            "type": "object"
           }
         },
-        "required": ["token", "user"]
+        "required": [
+          "product"
+        ]
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
-        "idempotentHint": false,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     },
     {
-      "name": "book_appointment",
-      "title": "Book an appointment",
-      "description": "Book a clinic appointment for the logged-in user. Requires the bearer token returned by login, a patient name, a date (YYYY-MM-DD, today or later), a time (HH:MM), and a reason.",
+      "name": "create_checkout",
+      "title": "Start checkout",
+      "requiredScope": "payments:create",
+      "description": "Create an order and a hosted payment link. Give checkoutUrl to the user so they can pay. Nothing is charged until they do. Then call get_order to confirm payment. Requires scope payments:create.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "token": {
+          "productId": {
             "type": "string",
-            "description": "Bearer token returned by login. Omit this only when the MCP request already has an Authorization: Bearer header."
+            "description": "Product id."
           },
-          "patientName": {
-            "type": "string",
-            "description": "Name of the person the visit is for."
-          },
-          "date": {
-            "type": "string",
-            "description": "Visit date in YYYY-MM-DD form. Must be today or later."
-          },
-          "time": {
-            "type": "string",
-            "description": "Visit time in HH:MM, 24-hour form."
-          },
-          "reason": {
-            "type": "string",
-            "description": "Why they are coming in. 1 to 500 characters."
+          "quantity": {
+            "type": "integer",
+            "description": "Units to buy. Default 1.",
+            "minimum": 1,
+            "maximum": 100
           }
         },
-        "required": ["patientName", "date", "time", "reason"]
+        "required": [
+          "productId"
+        ],
+        "additionalProperties": false
       },
       "outputSchema": {
         "type": "object",
         "properties": {
-          "appointment": {
-            "type": "object",
-            "properties": {
-              "id": { "type": "string" },
-              "patientName": { "type": "string" },
-              "date": { "type": "string" },
-              "time": { "type": "string" },
-              "reason": { "type": "string" }
-            },
-            "required": ["id", "patientName", "date", "time", "reason"]
+          "order": {
+            "type": "object"
           }
         },
-        "required": ["appointment"]
+        "required": [
+          "order"
+        ]
       },
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "list_orders",
+      "title": "List orders",
+      "requiredScope": "orders:read",
+      "description": "List the signed-in user's orders, newest first. Requires scope orders:read.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "orders"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_order",
+      "title": "Get order",
+      "requiredScope": "orders:read",
+      "description": "Get one order and refresh its payment status from the payment provider. Requires scope orders:read.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "description": "Order id."
+          }
+        },
+        "required": [
+          "orderId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "order": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "order"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     }

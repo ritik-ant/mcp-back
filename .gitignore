@@ -55,3 +55,6 @@ temp/
 
 # Optional
 *.tsbuildinfo
+
+# Runtime data
+data/

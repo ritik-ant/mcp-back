@@ -1,230 +1,205 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { after, before, describe, test } from "node:test";
+import { readConfig } from "../src/config.js";
+import { createApp } from "../src/index.js";
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-process.env.DATA_FILE = path.join(mkdtempSync(path.join(tmpdir(), "northline-")), "store.json");
-process.env.JWT_SECRET = "test-secret";
-process.env.CORS_ORIGIN = "http://localhost:3000";
-process.env.NODE_ENV = "test";
+const ISSUER = "http://localhost:4000";
+const APP = "http://localhost:3000";
+const REDIRECT = "http://127.0.0.1:9999/cb";
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shop-"));
+let counter = 0;
 
-const { createApp } = await import("../src/index.js");
-
-const mcpTools = JSON.parse(readFileSync(path.join(root, "backend/protocol/mcp-tools.json"), "utf8"));
-const webmcpTools = JSON.parse(readFileSync(path.join(root, "frontend/protocol/webmcp-tools.json"), "utf8"));
-const serverCard = JSON.parse(readFileSync(path.join(root, "backend/protocol/server-card.json"), "utf8"));
-
-function listen(app) {
-  const server = app.listen(0, "127.0.0.1");
-  return new Promise((resolve, reject) => {
-    server.once("listening", () => resolve(server));
-    server.once("error", reject);
+async function boot(env = {}, fetchImpl) {
+  const config = readConfig({ DATA_FILE: path.join(dir, `${counter++}.json`), BCRYPT_ROUNDS: "4", ...env });
+  const server = createApp({ config, fetchImpl }).listen(0);
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = (p, opts = {}) => fetch(base + p, { redirect: "manual", ...opts });
+  const json = (p, body, token, method = body ? "POST" : "GET") => call(p, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
   });
-}
-
-async function withServer(fn) {
-  const server = await listen(createApp());
-  const { port } = server.address();
-  try {
-    await fn(`http://127.0.0.1:${port}`);
-  } finally {
-    await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-  }
-}
-
-async function mcp(base, body, headers = {}) {
-  const response = await fetch(`${base}/mcp`, {
+  const form = (p, body, headers = {}) => call(p, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "mcp-protocol-version": "2025-11-25",
-      ...headers,
-    },
-    body: JSON.stringify(body),
+    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+    body: body instanceof URLSearchParams ? body : new URLSearchParams(body),
   });
-  const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) : null };
+  return { call, json, form, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-test("protocol files expose signup, login, and booking only where requested", () => {
-  assert.deepEqual(
-    mcpTools.tools.map((tool) => tool.name),
-    ["signup", "login", "book_appointment"]
-  );
-  assert.deepEqual(
-    webmcpTools.tools.map((tool) => tool.name),
-    ["login", "book_appointment"]
-  );
-  assert.equal(webmcpTools.tools.find((tool) => tool.name === "login").page, "/login");
-  assert.equal(webmcpTools.tools.find((tool) => tool.name === "book_appointment").page, "/dashboard");
-  assert.equal(serverCard.tools, undefined);
-  assert.equal(serverCard.transport.endpoint, "/mcp");
-});
+const field = (html, name) => html.match(new RegExp(`name="${name}" value="([^"]+)"`))[1];
 
-test("accounts, appointments, directory, and MCP tools", async () => {
-  await withServer(async (base) => {
-    const evil = await fetch(`${base}/api/login`, {
-      method: "POST",
-      headers: { origin: "https://evil.example", "content-type": "application/json" },
-      body: JSON.stringify({ email: "a@b.co", password: "secret12" }),
-    });
-    assert.equal(evil.status, 403);
+function pkce() {
+  const verifier = randomBytes(32).toString("base64url");
+  return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
+}
 
-    const created = await fetch(`${base}/api/signup`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "Ada Lovelace", email: "Ada@Northline.test", password: "analytical" }),
-    });
-    const createdBody = await created.json();
-    assert.equal(created.status, 201);
-    assert.equal(createdBody.user.email, "ada@northline.test");
-    assert.equal(createdBody.user.passwordHash, undefined);
+async function authorize(s, { clientId, redirect = REDIRECT, scope, session, grant, decision = "allow" }) {
+  const { verifier, challenge } = pkce();
+  const q = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "xyz", ...(scope ? { scope } : {}) });
+  let res = await s.call(`/oauth/authorize?${q}`, { headers: session ? { cookie: session } : {} });
+  let html = await res.text();
+  if (!session) {
+    res = await s.form("/oauth/signup", { request: field(html, "request"), csrf: field(html, "csrf"), name: "Asha", email: `u${counter++}@example.com`, password: "correct-horse" });
+    session = res.headers.get("set-cookie").split(";")[0];
+    html = await res.text();
+  }
+  if (res.status === 200) {
+    const body = new URLSearchParams({ request: field(html, "request"), csrf: field(html, "csrf"), decision });
+    for (const g of grant || scope.split(" ")) body.append("scope", g);
+    res = await s.form("/oauth/consent", body, { cookie: session });
+  }
+  assert.equal(res.status, 303);
+  const loc = new URL(res.headers.get("location"));
+  return { loc, verifier, session, exchange: (extra = {}) => s.form("/oauth/token", { grant_type: "authorization_code", client_id: clientId, code: loc.searchParams.get("code"), redirect_uri: redirect, code_verifier: verifier, ...extra }) };
+}
 
-    const loggedIn = await fetch(`${base}/api/login`, {
-      method: "POST",
-      headers: { origin: "http://localhost:3000", "content-type": "application/json" },
-      body: JSON.stringify({ email: "ada@northline.test", password: "analytical" }),
-    });
-    const session = await loggedIn.json();
-    assert.equal(loggedIn.status, 200);
-    assert.equal(loggedIn.headers.get("access-control-allow-origin"), "http://localhost:3000");
-    const auth = { authorization: `Bearer ${session.token}`, "content-type": "application/json" };
+const web = async (s) => {
+  const a = await authorize(s, { clientId: "northline-web", redirect: `${APP}/auth/callback` });
+  return { ...(await (await a.exchange()).json()), session: a.session };
+};
+const register = async (s) => (await (await s.json("/oauth/register", { client_name: "Test Agent", redirect_uris: [REDIRECT] })).json()).client_id;
+const agent = async (s, clientId, session, scope) => (await (await authorize(s, { clientId, session, scope })).exchange()).json();
+const rpc = (s, token, method, params = {}) => s.json("/mcp", { jsonrpc: "2.0", id: 1, method, params }, token);
+const tool = (s, token, name, args = {}) => rpc(s, token, "tools/call", { name, arguments: args });
 
-    const denied = await fetch(`${base}/api/users`);
-    assert.equal(denied.status, 401);
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-    const booked = await fetch(`${base}/api/appointments`, {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({
-        patientName: "Ada Lovelace",
-        date: "2027-06-15",
-        time: "09:30",
-        reason: "Follow up",
-      }),
-    });
-    assert.equal(booked.status, 201);
+describe("oauth and mcp", () => {
+  let s, user, clientId;
+  before(async () => { s = await boot(); user = await web(s); clientId = await register(s); });
+  after(() => s.close());
 
-    const past = await fetch(`${base}/api/appointments`, {
-      method: "POST",
-      headers: auth,
-      body: JSON.stringify({
-        patientName: "Ada Lovelace",
-        date: "2020-01-01",
-        time: "09:30",
-        reason: "Too late",
-      }),
-    });
-    assert.equal(past.status, 400);
+  test("discovery and 401 challenge", async () => {
+    const meta = await (await s.call("/.well-known/oauth-authorization-server")).json();
+    assert.deepEqual(meta.code_challenge_methods_supported, ["S256"]);
+    const prm = await (await s.call("/.well-known/oauth-protected-resource/mcp")).json();
+    assert.equal(prm.resource, `${ISSUER}/mcp`);
+    const res = await rpc(s, null, "initialize");
+    assert.equal(res.status, 401);
+    assert.match(res.headers.get("www-authenticate"), /resource_metadata=/);
+  });
 
-    const selfDelete = await fetch(`${base}/api/users/${session.user.id}`, { method: "DELETE", headers: auth });
-    assert.equal(selfDelete.status, 403);
+  test("rejects unsafe requests", async () => {
+    assert.equal((await s.json("/oauth/register", { redirect_uris: ["http://evil.com/cb"] })).status, 400);
+    assert.equal((await s.json("/oauth/register", { redirect_uris: ["javascript:alert(1)"] })).status, 400);
+    const q = (o) => s.call(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT, response_type: "code", code_challenge: pkce().challenge, code_challenge_method: "S256", ...o })}`);
+    assert.equal((await q({ redirect_uri: "https://evil.com/cb" })).status, 400);
+    const err = async (o) => new URL((await q(o)).headers.get("location")).searchParams.get("error");
+    assert.equal(await err({ code_challenge_method: "plain" }), "invalid_request");
+    assert.equal(await err({ response_type: "token" }), "unsupported_response_type");
+    assert.equal(await err({ scope: "account:manage" }), "invalid_scope");
+    assert.equal(await err({ resource: "https://other.example" }), "invalid_target");
+    assert.equal((await s.form("/oauth/token", { grant_type: "password", client_id: clientId })).status, 400);
+  });
 
-    const listed = await fetch(`${base}/api/tools-should-not-exist`, { headers: auth });
-    assert.equal(listed.status, 404);
+  test("pkce, iss, code reuse", async () => {
+    const a = await authorize(s, { clientId, session: user.session, scope: "products:read" });
+    assert.equal(a.loc.searchParams.get("iss"), ISSUER);
+    assert.equal(a.loc.searchParams.get("state"), "xyz");
+    assert.equal((await a.exchange({ code_verifier: pkce().verifier })).status, 400);
+    const t = await (await a.exchange()).json();
+    assert.equal((await rpc(s, t.access_token, "ping")).status, 200);
+    assert.equal((await a.exchange()).status, 400);
+    assert.equal((await rpc(s, t.access_token, "ping")).status, 401);
+  });
 
-    const card = await fetch(`${base}/.well-known/mcp/server-card.json`);
-    assert.equal(card.status, 200);
-    assert.equal((await card.json()).transport.type, "streamable-http");
+  test("refresh rotation and reuse detection", async () => {
+    const t = await agent(s, clientId, user.session, "products:read");
+    const refresh = (r, extra) => s.form("/oauth/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: r, ...extra });
+    assert.equal((await refresh(t.refresh_token, { scope: "products:write" })).status, 400);
+    const t2 = await (await refresh(t.refresh_token)).json();
+    assert.notEqual(t2.refresh_token, t.refresh_token);
+    assert.equal((await refresh(t.refresh_token)).status, 400);
+    assert.equal((await rpc(s, t2.access_token, "ping")).status, 401);
+  });
 
-    const missingAccept = await fetch(`${base}/mcp`, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
-    });
-    assert.equal(missingAccept.status, 406);
+  test("consent narrowing, denial, and scope enforcement", async () => {
+    const denied = await authorize(s, { clientId, session: user.session, scope: "products:read", decision: "deny" });
+    assert.equal(denied.loc.searchParams.get("error"), "access_denied");
+    const a = await authorize(s, { clientId, session: user.session, scope: "products:read products:write", grant: ["products:read"] });
+    const t = await (await a.exchange()).json();
+    assert.equal(t.scope, "products:read");
+    const found = await (await tool(s, t.access_token, "search_products", { query: "keyboard" })).json();
+    assert.equal(found.result.structuredContent.products[0].name, "Mechanical keyboard");
+    const blocked = await tool(s, t.access_token, "add_product", { name: "Nope", price: 10 });
+    assert.equal(blocked.status, 403);
+    assert.match(blocked.headers.get("www-authenticate"), /insufficient_scope.*products:read products:write/);
+    assert.equal((await s.json("/api/grants", null, t.access_token)).status, 401);
+    assert.equal((await rpc(s, user.access_token, "ping")).status, 401);
+  });
 
-    const init = await mcp(base, {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "test", version: "1.0.0" },
-      },
-    });
-    assert.equal(init.status, 200);
-    assert.equal(init.body.result.protocolVersion, "2025-11-25");
-    assert.deepEqual(Object.keys(init.body.result.capabilities), ["tools"]);
-
-    const noted = await mcp(base, { jsonrpc: "2.0", method: "notifications/initialized" });
-    assert.equal(noted.status, 202);
-    assert.equal(noted.body, null);
-
-    const tools = await mcp(base, { jsonrpc: "2.0", id: 2, method: "tools/list" });
-    assert.deepEqual(
-      tools.body.result.tools.map((tool) => tool.name),
-      ["signup", "login", "book_appointment"]
-    );
-
-    const blocked = await mcp(base, {
-      jsonrpc: "2.0",
-      id: 3,
-      method: "tools/call",
-      params: { name: "list_users", arguments: {} },
-    });
-    assert.equal(blocked.body.error.code, -32602);
-
-    const signed = await mcp(base, {
-      jsonrpc: "2.0",
-      id: 4,
-      method: "tools/call",
-      params: {
-        name: "signup",
-        arguments: { name: "Grace Hopper", email: "grace@northline.test", password: "compiler" },
-      },
-    });
-    assert.equal(signed.body.result.isError, undefined);
-    assert.equal(signed.body.result.structuredContent.user.email, "grace@northline.test");
-
-    const agentLogin = await mcp(base, {
-      jsonrpc: "2.0",
-      id: 5,
-      method: "tools/call",
-      params: {
-        name: "login",
-        arguments: { email: "grace@northline.test", password: "compiler" },
-      },
-    });
-    const agentToken = agentLogin.body.result.structuredContent.token;
-    assert.equal(typeof agentToken, "string");
-
-    const agentBook = await mcp(base, {
-      jsonrpc: "2.0",
-      id: 6,
-      method: "tools/call",
-      params: {
-        name: "book_appointment",
-        arguments: {
-          token: agentToken,
-          patientName: "Grace Hopper",
-          date: "2027-07-01",
-          time: "14:00",
-          reason: "Annual visit",
-        },
-      },
-    });
-    assert.equal(agentBook.body.result.structuredContent.appointment.patientName, "Grace Hopper");
-
-    const users = await fetch(`${base}/api/users`, { headers: auth });
-    const directory = await users.json();
-    assert.equal(users.status, 200);
-    assert.equal(directory.users.length, 2);
-
-    const grace = directory.users.find((user) => user.email === "grace@northline.test");
-    const removed = await fetch(`${base}/api/users/${grace.id}`, { method: "DELETE", headers: auth });
-    assert.equal(removed.status, 200);
-
-    const after = await fetch(`${base}/api/users`, { headers: auth });
-    const remaining = await after.json();
-    assert.deepEqual(
-      remaining.users.map((user) => user.email),
-      ["ada@northline.test"]
-    );
+  test("products and grant revocation", async () => {
+    const t = await agent(s, clientId, user.session, "products:read products:write payments:create");
+    const added = (await (await tool(s, t.access_token, "add_product", { name: "Brass telescope", price: 1200, stock: 2 })).json()).result.structuredContent.product;
+    const found = await (await s.json("/api/products?query=telescope&maxPrice=1500")).json();
+    assert.equal(found.products[0].id, added.id);
+    const other = await web(s);
+    assert.equal((await s.json(`/api/products/${added.id}`, { price: 5 }, other.access_token, "PATCH")).status, 403);
+    assert.equal((await s.json("/api/products", { name: "Bad", price: -1 }, user.access_token)).status, 400);
+    const pay = (await (await tool(s, t.access_token, "create_checkout", { productId: added.id })).json()).result;
+    assert.equal(pay.isError, true);
+    const { grants } = await (await s.json("/api/grants", null, user.access_token)).json();
+    await s.json(`/api/grants/${grants[0].id}`, null, user.access_token, "DELETE");
+    assert.equal((await rpc(s, t.access_token, "ping")).status, 401);
   });
 });
+
+const sign = (k, v) => createHmac("sha256", k).update(v).digest("hex");
+
+for (const provider of ["razorpay", "stripe"]) {
+  test(`${provider} checkout, verification, and webhook`, async () => {
+    const links = {};
+    const fake = async (url, opts) => {
+      if (opts.method === "POST") {
+        const lid = `link_${Object.keys(links).length}`;
+        if (provider === "razorpay") {
+          const b = JSON.parse(opts.body);
+          links[lid] = { id: lid, short_url: "https://rzp.io/x", status: "created", amount: b.amount, amount_paid: 0, currency: b.currency, reference_id: b.reference_id };
+        } else {
+          const b = new URLSearchParams(opts.body);
+          links[lid] = { id: lid, url: "https://checkout.stripe.com/x", status: "open", payment_status: "unpaid", amount_total: b.get("line_items[0][price_data][unit_amount]") * b.get("line_items[0][quantity]"), currency: b.get("line_items[0][price_data][currency]"), client_reference_id: b.get("client_reference_id") };
+        }
+        return Response.json(links[lid]);
+      }
+      return Response.json(links[url.split("/").pop()]);
+    };
+    const pay = (l) => Object.assign(l, provider === "razorpay" ? { status: "paid", amount_paid: l.amount } : { payment_status: "paid", payment_intent: "pi_1" });
+    const env = provider === "razorpay"
+      ? { RAZORPAY_KEY_ID: "rzp_test_x", RAZORPAY_KEY_SECRET: "s", RAZORPAY_WEBHOOK_SECRET: "wh" }
+      : { STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "wh" };
+    const s = await boot(env, fake);
+    try {
+      const { access_token: tok } = await web(s);
+      const { product } = await (await s.json("/api/products", { name: "Mug", price: 250, stock: 5 }, tok)).json();
+      const buy = async () => (await (await s.json("/api/checkout", { productId: product.id, quantity: 2, price: 1 }, tok)).json()).order;
+      const first = await buy();
+      assert.equal(first.amount, 500);
+      const status = async (o) => (await (await s.json(`/api/orders/${o.id}`, null, tok)).json()).order.status;
+      assert.equal(await status(first), "pending");
+      pay(links.link_0);
+      assert.equal(await status(first), "paid");
+
+      const second = await buy();
+      pay(links.link_1);
+      const body = JSON.stringify(provider === "razorpay"
+        ? { event: "payment_link.paid", payload: { payment_link: { entity: links.link_1 } } }
+        : { type: "checkout.session.completed", data: { object: links.link_1 } });
+      const t = Math.floor(Date.now() / 1000);
+      const hook = (key) => s.call(`/webhooks/${provider}`, { method: "POST", body, headers: { "content-type": "application/json", ...(provider === "razorpay" ? { "x-razorpay-signature": sign(key, body) } : { "stripe-signature": `t=${t},v1=${sign(key, `${t}.${body}`)}` }) } });
+      assert.equal((await hook("wrong")).status, 400);
+      assert.equal((await hook("wh")).status, 200);
+      assert.equal((await hook("wh")).status, 200);
+      const { orders } = await (await s.json("/api/orders", null, tok)).json();
+      assert.equal(orders.find((o) => o.id === second.id).status, "paid");
+      assert.equal((await (await s.json(`/api/products/${product.id}`)).json()).product.stock, 1);
+    } finally {
+      s.close();
+    }
+  });
+}

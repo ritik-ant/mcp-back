@@ -1,9 +1,9 @@
 {
-  "name": "northline-api",
+  "name": "northline-market-api",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "start": "node src/index.js",
@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
-    "express": "^4.21.2",
-    "jsonwebtoken": "^9.0.2"
+    "express": "^4.21.2"
   }
 }

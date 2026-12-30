@@ -1,170 +1,82 @@
 import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { bookAppointment, login, signup } from "./services.js";
+import { ApiError } from "./util.js";
 
-const protocolDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "protocol");
+const read = (name) => JSON.parse(fs.readFileSync(new URL(`../protocol/${name}`, import.meta.url), "utf8"));
+export const toolsDocument = read("mcp-tools.json");
+export const serverCard = read("server-card.json");
 
-export const mcpToolsDocument = JSON.parse(
-  fs.readFileSync(path.join(protocolDir, "mcp-tools.json"), "utf8")
-);
-export const serverCard = JSON.parse(
-  fs.readFileSync(path.join(protocolDir, "server-card.json"), "utf8")
-);
+const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+const ok = (id, result) => ({ jsonrpc: "2.0", id, result });
 
-const SUPPORTED_VERSIONS = serverCard.supportedProtocolVersions;
-const LATEST_VERSION = serverCard.protocolVersion;
+export function createMcp({ shop, payments, challenge }) {
+  const handlers = {
+    get_access: (auth) => ({
+      access: { name: auth.user.name, client: auth.grant.clientName, scopes: auth.scopes, payments: payments.info },
+    }),
+    search_products: (auth, a) => shop.search(a, auth.user.id),
+    get_product: (auth, a) => shop.get(a.productId, auth.user.id),
+    add_product: (auth, a) => shop.add(auth.user.id, a),
+    update_product: (auth, { productId, ...rest }) => shop.update(auth.user.id, productId, rest),
+    create_checkout: (auth, a) => shop.checkout(auth, a),
+    list_orders: (auth) => shop.listOrders(auth.user.id),
+    get_order: (auth, a) => shop.getOrder(auth.user.id, a.orderId),
+  };
 
-const handlers = {
-  signup,
-  login,
-  book_appointment: bookAppointment,
-};
+  const tools = toolsDocument.tools.map(({ requiredScope, ...tool }) => ({
+    ...tool,
+    _meta: { "northline/requiredScope": requiredScope },
+  }));
 
-function rpcError(id, code, message) {
-  return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
-}
-
-function negotiate(requested) {
-  if (SUPPORTED_VERSIONS.includes(requested)) return requested;
-  return LATEST_VERSION;
-}
-
-function toolText(name, result) {
-  if (name === "signup") return `Created an account for ${result.user.email}.`;
-  if (name === "login") {
-    return `Logged in as ${result.user.email}. Token: ${result.token}`;
-  }
-  const visit = result.appointment;
-  return `Booked ${visit.date} at ${visit.time} for ${visit.patientName}.`;
-}
-
-async function handleMessage(message, authHeader) {
-  if (!message || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
-    return rpcError(message?.id ?? null, -32600, "Invalid Request");
-  }
-
-  const { id, method, params } = message;
-  const isNotification = id === undefined;
-
-  if (method === "notifications/initialized" || method === "notifications/cancelled") {
-    return null;
-  }
-  if (isNotification) return null;
-
-  if (method === "initialize") {
-    const requested = params?.protocolVersion;
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        protocolVersion: negotiate(requested),
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: serverCard.serverInfo,
-        instructions: serverCard.instructions,
-      },
-    };
-  }
-
-  if (method === "ping") {
-    return { jsonrpc: "2.0", id, result: {} };
-  }
-
-  if (method === "tools/list") {
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        tools: mcpToolsDocument.tools.map((tool) => ({
-          name: tool.name,
-          title: tool.title,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-          outputSchema: tool.outputSchema,
-          annotations: tool.annotations,
-        })),
-      },
-    };
-  }
-
-  if (method === "tools/call") {
-    const name = params?.name;
-    const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-    const handler = handlers[name];
-    if (!handler) {
-      return rpcError(id, -32602, `Unknown tool: ${name}`);
+  return async function handle(req, res, auth) {
+    const version = req.get("mcp-protocol-version");
+    if (version && !serverCard.supportedProtocolVersions.includes(version)) {
+      return res.status(400).json(rpcError(req.body?.id, -32600, "Unsupported MCP-Protocol-Version"));
     }
-    try {
-      const tokenFromHeader = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
-      const result = await handler({ ...args, token: args.token || tokenFromHeader });
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: toolText(name, result) }],
-          structuredContent: result,
-        },
-      };
-    } catch (error) {
-      const message = error.status ? error.message : "The tool failed.";
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: message }],
-          isError: true,
-        },
-      };
+    const msg = req.body;
+    if (!msg || Array.isArray(msg) || msg.jsonrpc !== "2.0") {
+      return res.status(400).json(rpcError(null, -32600, "Invalid Request"));
     }
-  }
+    if (msg.id === undefined || msg.method === undefined) return res.status(202).end();
+    const { id, method, params = {} } = msg;
 
-  return rpcError(id, -32601, `Method not found: ${method}`);
-}
-
-function versionError(res, id) {
-  res.status(400).json(rpcError(id ?? null, -32600, "Unsupported MCP-Protocol-Version"));
-}
-
-export async function handleMcpPost(req, res) {
-  const accept = req.get("accept") || "";
-  if (!accept.includes("application/json") || !accept.includes("text/event-stream")) {
-    res.status(406).json(rpcError(null, -32000, "Accept must include application/json and text/event-stream"));
-    return;
-  }
-
-  const headerVersion = req.get("mcp-protocol-version");
-  if (headerVersion && !SUPPORTED_VERSIONS.includes(headerVersion)) {
-    versionError(res, req.body?.id);
-    return;
-  }
-
-  if (Array.isArray(req.body)) {
-    res.status(400).json(rpcError(null, -32600, "JSON-RPC batches are not supported"));
-    return;
-  }
-
-  const response = await handleMessage(req.body, req.get("authorization"));
-  if (!response) {
-    res.status(202).end();
-    return;
-  }
-
-  const protocolVersion =
-    response.result?.protocolVersion || headerVersion || LATEST_VERSION;
-  res.setHeader("MCP-Protocol-Version", protocolVersion);
-
-  if (accept.includes("application/json")) {
-    res.json(response);
-    return;
-  }
-
-  res.status(200);
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
-  res.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`);
-  res.end();
-}
-
-export function rejectMcpStream(req, res) {
-  res.status(405).json(rpcError(null, -32000, "Method not allowed"));
+    switch (method) {
+      case "initialize":
+        return res.json(ok(id, {
+          protocolVersion: serverCard.supportedProtocolVersions.includes(params.protocolVersion)
+            ? params.protocolVersion : serverCard.protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: serverCard.serverInfo,
+          instructions: serverCard.instructions,
+        }));
+      case "ping":
+        return res.json(ok(id, {}));
+      case "tools/list":
+        return res.json(ok(id, { tools }));
+      case "tools/call": {
+        const tool = toolsDocument.tools.find((t) => t.name === params.name);
+        if (!tool) return res.json(rpcError(id, -32602, `Unknown tool: ${params.name}`));
+        if (tool.requiredScope && !auth.scopes.includes(tool.requiredScope)) {
+          const message = `${tool.name} requires the ${tool.requiredScope} scope.`;
+          // Ask for the existing scopes too, so a step-up keeps current access.
+          const needed = [...new Set([...auth.scopes, tool.requiredScope])].join(" ");
+          res.setHeader("WWW-Authenticate", challenge({ error: "insufficient_scope", description: message, scope: needed }));
+          return res.status(403).json({
+            ...rpcError(id, -32003, message),
+            error: { code: -32003, message, data: { error: "insufficient_scope", requiredScope: tool.requiredScope } },
+          });
+        }
+        const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+        try {
+          const result = await handlers[tool.name](auth, args);
+          return res.json(ok(id, { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], structuredContent: result }));
+        } catch (error) {
+          if (!(error instanceof ApiError)) console.error(error);
+          const text = error instanceof ApiError ? error.message : "The tool failed.";
+          return res.json(ok(id, { content: [{ type: "text", text }], isError: true }));
+        }
+      }
+      default:
+        return res.json(rpcError(id, -32601, `Method not found: ${method}`));
+    }
+  };
 }
